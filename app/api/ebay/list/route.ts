@@ -8,11 +8,11 @@ const CATEGORY_CCG_SINGLES = "183454";
 
 // eBay's ungraded trading-card condition descriptor (40001) values.
 const CARD_CONDITION: Record<string, string> = {
-  "Near Mint": "400010",
-  "Lightly Played": "400011",
-  "Moderately Played": "400012",
-  "Heavily Played": "400013",
-  Damaged: "400013",
+  "Near Mint": "400010", // Near Mint or Better
+  "Lightly Played": "400015", // Lightly Played (Excellent)
+  "Moderately Played": "400016", // Moderately Played (Very Good)
+  "Heavily Played": "400017", // Heavily Played (Poor)
+  Damaged: "400013", // Poor
 };
 
 type Body = {
