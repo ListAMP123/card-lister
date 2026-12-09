@@ -27,6 +27,8 @@ export async function POST(req: Request) {
     cancel_url: `${origin}/pricing`,
     "line_items[0][quantity]": "1",
     allow_promotion_codes: "true",
+    // 7-day free trial; cancel before it ends and you're never charged.
+    "subscription_data[trial_period_days]": process.env.TRIAL_DAYS ?? "7",
   });
 
   const priceId = process.env[chosen.priceEnv];

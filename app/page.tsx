@@ -118,7 +118,7 @@ export default function Home() {
       <section className="section" style={{ paddingTop: 0 }}>
         <div className="cta-band">
           <h2>Your binder is worth more listed.</h2>
-          <p>Plans start at $9 a month. Cancel anytime.</p>
+          <p>7 days free, then plans from $9 a month. Cancel anytime.</p>
           <Link href="/lister" className="btn">
             Start listing free
           </Link>

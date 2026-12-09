@@ -51,7 +51,7 @@ export default function Pricing() {
         <h2>
           Pick your <span className="grad-text">plan</span>
         </h2>
-        <p>Cancel anytime. Billed monthly.</p>
+        <p>Try any plan free for 7 days. Cancel before the trial ends and you won&apos;t be charged.</p>
       </div>
       <div className="plans">
         {PLANS.map((p) => (
@@ -69,7 +69,7 @@ export default function Pricing() {
               ))}
             </ul>
             <button className={`btn${p.featured ? "" : " ghost"}`} disabled={busy !== null} onClick={() => subscribe(p.id)}>
-              {busy === p.id ? "Opening checkout…" : `Get ${p.name}`}
+              {busy === p.id ? "Opening checkout…" : "Start 7-day free trial"}
             </button>
           </div>
         ))}
