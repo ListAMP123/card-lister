@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 type Card = {
   cardName?: string;
@@ -29,7 +29,13 @@ type Item = {
   priceInfo?: PriceInfo;
   title: string;
   price: string;
+  posting?: boolean;
+  posted?: string;
+  postError?: string;
+  postLink?: string;
 };
+
+type EbayStatus = { configured: boolean; connected: boolean; sandbox: boolean };
 
 const readFile = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -60,6 +66,51 @@ const csvCell = (v: string) => `"${v.replace(/"/g, '""')}"`;
 export default function Lister() {
   const [items, setItems] = useState<Item[]>([]);
   const [pendingFront, setPendingFront] = useState<string | null>(null);
+  const [ebay, setEbay] = useState<EbayStatus | null>(null);
+  const [zip, setZip] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/ebay/status")
+      .then((r) => r.json())
+      .then(setEbay)
+      .catch(() => setEbay(null));
+    try {
+      setZip(localStorage.getItem("fs_zip") ?? "");
+    } catch {}
+    const flag = new URLSearchParams(window.location.search).get("ebay");
+    if (flag === "connected") setNotice("eBay connected. You can post cards straight to eBay now.");
+    if (flag === "declined") setNotice("eBay connection was cancelled.");
+    if (flag === "error") setNotice("Couldn't connect to eBay. Try again.");
+  }, []);
+
+  function saveZip(v: string) {
+    setZip(v);
+    try {
+      localStorage.setItem("fs_zip", v);
+    } catch {}
+  }
+
+  async function disconnect() {
+    await fetch("/api/ebay/disconnect", { method: "POST" });
+    setEbay((e) => (e ? { ...e, connected: false } : e));
+  }
+
+  async function postToEbay(item: Item) {
+    update(item.id, { posting: true, postError: undefined, postLink: undefined });
+    try {
+      const res = await fetch("/api/ebay/list", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: item.title, price: item.price, zip, front: item.front, back: item.back, card: item.result }),
+      });
+      const data = await res.json();
+      if (data.url) update(item.id, { posting: false, posted: data.url });
+      else update(item.id, { posting: false, postError: data.error ?? "Posting failed", postLink: data.link });
+    } catch {
+      update(item.id, { posting: false, postError: "Posting failed" });
+    }
+  }
 
   const update = (id: number, patch: Partial<Item>) =>
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
@@ -140,6 +191,45 @@ export default function Lister() {
         List your <span className="grad-text">cards</span>
       </h2>
       <p className="muted">Take a front photo, then a back photo, for each card.</p>
+
+      {notice && (
+        <p className="panel" style={{ marginTop: 16, padding: 14 }}>
+          {notice}
+        </p>
+      )}
+
+      {ebay?.configured && (
+        <div className="panel toolbar" style={{ marginTop: 16, padding: 16 }}>
+          <div>
+            <b>eBay</b>{" "}
+            {ebay.connected ? <span className="good">● Connected</span> : <span className="muted">Not connected</span>}
+            {ebay.sandbox && <span className="muted"> · test mode</span>}
+          </div>
+          <div className="row" style={{ alignItems: "center", flex: "0 1 auto" }}>
+            {ebay.connected ? (
+              <>
+                <div style={{ minWidth: 150 }}>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    placeholder="Ship-from ZIP"
+                    value={zip}
+                    onChange={(e) => saveZip(e.target.value.replace(/\D/g, ""))}
+                  />
+                </div>
+                <button className="btn ghost small" onClick={disconnect}>
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <a className="btn small" href="/api/ebay/connect">
+                Connect eBay
+              </a>
+            )}
+          </div>
+        </div>
+      )}
 
       <label className="drop">
         <div className="cam">📷</div>
@@ -229,6 +319,35 @@ export default function Lister() {
                     </a>
                   </div>
                 </div>
+
+                {ebay?.connected && (
+                  <div style={{ marginTop: 14 }}>
+                    {item.posted ? (
+                      <a className="good" href={item.posted} target="_blank" rel="noreferrer">
+                        ✓ Listed on eBay. View listing
+                      </a>
+                    ) : (
+                      <button
+                        className="btn small"
+                        disabled={item.posting || !item.title || !item.price || zip.length !== 5}
+                        onClick={() => postToEbay(item)}
+                      >
+                        {item.posting ? "Posting…" : "Post to eBay"}
+                      </button>
+                    )}
+                    {zip.length !== 5 && !item.posted && <span className="muted"> Add your ship-from ZIP above first.</span>}
+                    {item.postError && (
+                      <p className="bad" style={{ marginTop: 8 }}>
+                        {item.postError}{" "}
+                        {item.postLink && (
+                          <a href={item.postLink} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>
+                            Open eBay settings
+                          </a>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>

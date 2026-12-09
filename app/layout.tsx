@@ -28,7 +28,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           </nav>
           {children}
           <footer>
-            © FlipSlab. Not affiliated with eBay, Nintendo, The Pokémon Company or Game Freak.
+            <a href="/privacy" style={{ textDecoration: "underline" }}>Privacy</a> · © FlipSlab. Not affiliated with eBay, Nintendo, The Pokémon Company or Game Freak.
           </footer>
         </div>
       </body>
