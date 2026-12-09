@@ -1,0 +1,84 @@
+import { NextResponse } from "next/server";
+
+// Reads one card from its front and back photos and returns structured details.
+// Needs ANTHROPIC_API_KEY set in Vercel (never committed to the code).
+
+const PROMPT = `You are a Pokemon card expert. You will see the FRONT and BACK photo of one card.
+Return ONLY a JSON object with these keys:
+{
+  "game": "Pokemon",
+  "cardName": string,
+  "setName": string | null,
+  "cardNumber": string | null,
+  "rarity": string | null,
+  "language": string | null,
+  "isGraded": boolean,
+  "grader": string | null,
+  "grade": string | null,
+  "certNumber": string | null,
+  "condition": "Near Mint" | "Lightly Played" | "Moderately Played" | "Heavily Played" | "Damaged" | null,
+  "flags": string[],
+  "confidence": number
+}
+Rules:
+- Use null when you cannot read something. Never guess a card number or set.
+- "flags" lists visible issues: blur, whitening, edge or corner wear, scratches, creases, centering problems, a back that doesn't match the front, or anything that looks counterfeit. Say "possible counterfeit, needs review" rather than claiming it is fake.
+- "confidence" is 0 to 1 for how sure you are of the identification.
+- Output JSON only, no commentary.`;
+
+export async function POST(req: Request) {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: "Missing ANTHROPIC_API_KEY" }, { status: 500 });
+  }
+
+  const { front, back } = await req.json();
+  if (!front || !back) {
+    return NextResponse.json({ error: "Front and back photos are both required" }, { status: 400 });
+  }
+
+  const toImage = (dataUrl: string) => {
+    const [meta, data] = dataUrl.split(",");
+    const mediaType = meta.slice(5, meta.indexOf(";"));
+    return { type: "image", source: { type: "base64", media_type: mediaType, data } };
+  };
+
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: process.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5",
+      max_tokens: 800,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "FRONT:" },
+            toImage(front),
+            { type: "text", text: "BACK:" },
+            toImage(back),
+            { type: "text", text: PROMPT },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text();
+    return NextResponse.json({ error: "AI request failed", detail }, { status: 502 });
+  }
+
+  const json = await res.json();
+  const text: string = json.content?.[0]?.text ?? "";
+  try {
+    const card = JSON.parse(text.trim().replace(/^```json\s*|```$/g, ""));
+    return NextResponse.json(card);
+  } catch {
+    return NextResponse.json({ error: "Could not read AI response", raw: text }, { status: 502 });
+  }
+}
