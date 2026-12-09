@@ -46,12 +46,17 @@ export default function Pricing() {
   }
 
   return (
-    <main style={{ padding: "40px 0" }}>
-      <h2>Pick your plan</h2>
-      <p className="muted">Cancel anytime. Billed monthly.</p>
+    <main className="page">
+      <div className="section-head">
+        <h2>
+          Pick your <span className="grad-text">plan</span>
+        </h2>
+        <p>Cancel anytime. Billed monthly.</p>
+      </div>
       <div className="plans">
         {PLANS.map((p) => (
           <div key={p.id} className={`panel plan${p.featured ? " featured" : ""}`}>
+            {p.featured && <span className="badge">Most popular</span>}
             <h3>{p.name}</h3>
             <div className="price">
               ${p.price}

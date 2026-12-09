@@ -14,10 +14,13 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <div className="wrap">
           <nav className="nav">
             <Link href="/" className="logo">
-              Flip<span>Slab</span>
+              <span className="logo-mark" aria-hidden />
+              FlipSlab
             </Link>
             <div className="nav-links">
-              <Link href="/pricing">Pricing</Link>
+              <Link href="/pricing" className="link">
+                Pricing
+              </Link>
               <Link href="/lister" className="btn small">
                 Start listing
               </Link>

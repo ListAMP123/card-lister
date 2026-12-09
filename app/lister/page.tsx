@@ -135,11 +135,14 @@ export default function Lister() {
   const readyCount = items.filter((i) => i.title && i.price).length;
 
   return (
-    <main style={{ padding: "20px 0" }}>
-      <h2>List your cards</h2>
+    <main className="page">
+      <h2>
+        List your <span className="grad-text">cards</span>
+      </h2>
       <p className="muted">Take a front photo, then a back photo, for each card.</p>
 
-      <label className="drop" style={{ cursor: "pointer" }}>
+      <label className="drop">
+        <div className="cam">📷</div>
         <div className="muted">Next photo</div>
         <div className="which">{pendingFront ? "BACK of the card" : "FRONT of the card"}</div>
         <div className="muted" style={{ marginTop: 8 }}>Tap to take or choose a photo</div>
