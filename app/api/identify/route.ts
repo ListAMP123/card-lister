@@ -74,11 +74,17 @@ export async function POST(req: Request) {
   }
 
   const json = await res.json();
-  const text: string = json.content?.[0]?.text ?? "";
+  const blocks: { type: string; text?: string }[] = json.content ?? [];
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
   try {
-    const card = JSON.parse(text.trim().replace(/^```json\s*|```$/g, ""));
+    const match = text.match(/\{[\s\S]*\}/);
+    if (!match) throw new Error("no json");
+    const card = JSON.parse(match[0]);
     return NextResponse.json(card);
   } catch {
-    return NextResponse.json({ error: "Could not read AI response", raw: text }, { status: 502 });
+    return NextResponse.json(
+      { error: "Could not read AI response", raw: text.slice(0, 500), stop: json.stop_reason ?? null, types: blocks.map((b) => b.type) },
+      { status: 502 },
+    );
   }
 }

@@ -17,16 +17,25 @@ export async function POST(req: Request) {
   const headers: Record<string, string> = {};
   if (process.env.POKEMONTCG_API_KEY) headers["X-Api-Key"] = process.env.POKEMONTCG_API_KEY;
 
-  const url = `https://api.pokemontcg.io/v2/cards?pageSize=20&q=${encodeURIComponent(parts.join(" "))}`;
-  const res = await fetch(url, { headers });
-  if (!res.ok) {
-    return Response.json({ error: "Price lookup failed" }, { status: 502 });
+  const search = async (q: string) => {
+    const url = `https://api.pokemontcg.io/v2/cards?pageSize=20&select=name,number,set,tcgplayer&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`pokemontcg ${res.status}`);
+    return ((await res.json()).data ?? []) as unknown[];
+  };
+
+  let data: unknown[] = [];
+  try {
+    data = await search(parts.join(" "));
+    // If the number didn't match anything, fall back to name only.
+    if (!data.length && parts.length > 1) data = await search(parts[0]);
+  } catch (e) {
+    return Response.json({ error: "Price lookup failed", detail: String(e) }, { status: 502 });
   }
-  const { data = [] } = await res.json();
 
   // Prefer the result whose set matches what was read from the photo.
   type Hit = { name: string; number: string; set?: { name?: string }; tcgplayer?: { url?: string; prices?: Prices } };
-  const hits: Hit[] = data;
+  const hits = data as Hit[];
   const wantSet = typeof setName === "string" ? setName.toLowerCase() : "";
   const best =
     hits.find((c) => wantSet && c.set?.name?.toLowerCase() === wantSet) ??

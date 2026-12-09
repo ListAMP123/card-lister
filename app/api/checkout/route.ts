@@ -37,6 +37,8 @@ export async function POST(req: Request) {
     form.set("line_items[0][price_data][unit_amount]", String(chosen.cents));
     form.set("line_items[0][price_data][recurring][interval]", "month");
     form.set("line_items[0][price_data][product_data][name]", chosen.name);
+    // Stripe requires a tax code for subscriptions; this one is "Software as a service".
+    form.set("line_items[0][price_data][product_data][tax_code]", process.env.STRIPE_TAX_CODE ?? "txcd_10103000");
   }
 
   const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
