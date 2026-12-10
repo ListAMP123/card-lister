@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { Account, ACCOUNT_EVENT, getAccount, signOut, syncDown } from "@/lib/store";
 
 const LINKS = [
   { href: "/dashboard", label: "Dashboard" },
@@ -11,6 +13,32 @@ const LINKS = [
 
 export default function Nav() {
   const path = usePathname();
+  const [acct, setAcct] = useState<Account | null>(null);
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const load = () => getAccount().then(setAcct);
+    load();
+    syncDown();
+    const onFocus = () => syncDown();
+    window.addEventListener(ACCOUNT_EVENT, load);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener(ACCOUNT_EVENT, load);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => !menuRef.current?.contains(e.target as Node) && setMenu(false);
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [menu]);
+
+  const user = acct?.user;
+
   return (
     <nav className="nav">
       <Link href="/" className="logo">
@@ -23,6 +51,39 @@ export default function Nav() {
             {l.label}
           </Link>
         ))}
+        {acct?.enabled && !user && (
+          <Link href="/login" className={`link hide-sm${path === "/login" ? " active" : ""}`}>
+            Sign in
+          </Link>
+        )}
+        {user && (
+          <div className="acct" ref={menuRef}>
+            <button className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              {user.email[0]?.toUpperCase()}
+            </button>
+            {menu && (
+              <div className="acct-menu panel">
+                <div className="muted small ellipsis">{user.email}</div>
+                <div className="small good" style={{ marginTop: 4 }}>
+                  ● Cards synced to your account
+                </div>
+                <Link href="/pricing" className="acct-item" onClick={() => setMenu(false)}>
+                  Plans
+                </Link>
+                <button
+                  className="acct-item"
+                  onClick={async () => {
+                    setMenu(false);
+                    await signOut();
+                    window.location.href = "/";
+                  }}
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <Link href="/lister" className="btn small">
           Scan cards
         </Link>

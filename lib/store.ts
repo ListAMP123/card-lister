@@ -72,9 +72,10 @@ export async function allCards(): Promise<SavedCard[]> {
   }
 }
 
-export async function putCard(card: SavedCard, notify = true) {
+export async function putCard(card: SavedCard, notify = true, track = true) {
   try {
     await tx("readwrite", (s) => s.put(card));
+    if (track) markDirty(card.id);
     if (notify) window.dispatchEvent(new Event(EVENT));
   } catch {}
 }
@@ -101,8 +102,170 @@ export function patchCard(id: string, patch: Partial<SavedCard>) {
 export async function deleteCard(id: string) {
   try {
     await tx("readwrite", (s) => s.delete(id));
+    markDeleted(id);
     window.dispatchEvent(new Event(EVENT));
   } catch {}
+}
+
+async function clearLocal() {
+  try {
+    await tx("readwrite", (s) => s.clear());
+  } catch {}
+}
+
+/* ---------- Account sync ----------
+   Cards always live in this browser first (fast, works offline). When signed in,
+   every change is also pushed to the account, and opening the app pulls the account's
+   cards down, so the same inventory shows up on every device. */
+
+export type Account = { enabled: boolean; user: { id: string; email: string } | null };
+export const ACCOUNT_EVENT = "flipslab:account";
+
+let accountP: Promise<Account> | null = null;
+export function getAccount(fresh = false): Promise<Account> {
+  if (!accountP || fresh) {
+    accountP = fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .catch(() => ({ enabled: false, user: null }));
+  }
+  return accountP;
+}
+
+const ls = {
+  get(k: string) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set(k: string, v: string) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {}
+  },
+};
+const readSet = (k: string) => new Set<string>(JSON.parse(ls.get(k) ?? "[]"));
+const writeSet = (k: string, s: Set<string>) => ls.set(k, JSON.stringify([...s]));
+
+function markDirty(id: string) {
+  const d = readSet("fs_dirty");
+  d.add(id);
+  writeSet("fs_dirty", d);
+  schedulePush();
+}
+function markDeleted(id: string) {
+  const d = readSet("fs_dirty");
+  d.delete(id);
+  writeSet("fs_dirty", d);
+  const x = readSet("fs_deleted");
+  x.add(id);
+  writeSet("fs_deleted", x);
+  schedulePush();
+}
+
+let pushTimer: ReturnType<typeof setTimeout> | undefined;
+function schedulePush() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => void push(), 800);
+}
+
+let pushing: Promise<void> | null = null;
+export function push(): Promise<void> {
+  if (pushing) return pushing.then(() => push());
+  pushing = (async () => {
+    const acct = await getAccount();
+    if (!acct.user) return;
+    const local = await allCards();
+    for (const id of readSet("fs_dirty")) {
+      const card = local.find((c) => c.id === id);
+      const res = card
+        ? await fetch("/api/cards", {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ card }),
+          }).catch(() => null)
+        : null;
+      if (!card || res?.ok) {
+        const d = readSet("fs_dirty");
+        d.delete(id);
+        writeSet("fs_dirty", d);
+      }
+    }
+    for (const id of readSet("fs_deleted")) {
+      const res = await fetch(`/api/cards?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+      if (res?.ok) {
+        const x = readSet("fs_deleted");
+        x.delete(id);
+        writeSet("fs_deleted", x);
+      }
+    }
+  })().finally(() => {
+    pushing = null;
+  });
+  return pushing;
+}
+
+let syncing: Promise<void> | null = null;
+export function syncDown(): Promise<void> {
+  if (syncing) return syncing;
+  syncing = (async () => {
+    const acct = await getAccount();
+    if (!acct.user) return;
+    const owner = ls.get("fs_owner") ?? "";
+    if (owner && owner !== acct.user.id) {
+      // Cards on this device belong to someone else's account: start clean.
+      await clearLocal();
+      writeSet("fs_dirty", new Set());
+      writeSet("fs_deleted", new Set());
+    } else if (!owner) {
+      // Cards scanned before signing in move into the account.
+      const d = readSet("fs_dirty");
+      for (const c of await allCards()) d.add(c.id);
+      writeSet("fs_dirty", d);
+    }
+    ls.set("fs_owner", acct.user.id);
+    await push();
+
+    const server: SavedCard[] = [];
+    for (let offset = 0; ; offset += 10) {
+      const res = await fetch(`/api/cards?offset=${offset}&limit=10`, { cache: "no-store" });
+      if (!res.ok) return;
+      const page = (await res.json()) as { cards: SavedCard[]; more: boolean };
+      server.push(...page.cards);
+      if (!page.more) break;
+    }
+    const dirty = readSet("fs_dirty");
+    const ids = new Set(server.map((c) => c.id));
+    for (const c of server) if (!dirty.has(c.id)) await putCard(c, false, false);
+    for (const c of await allCards()) {
+      if (!ids.has(c.id) && !dirty.has(c.id)) await tx("readwrite", (s) => s.delete(c.id)).catch(() => {});
+    }
+    window.dispatchEvent(new Event(EVENT));
+  })()
+    .catch(() => {})
+    .finally(() => {
+      syncing = null;
+    });
+  return syncing;
+}
+
+export async function signOut() {
+  await push().catch(() => {});
+  await fetch("/api/auth/logout", { method: "POST" });
+  await clearLocal();
+  writeSet("fs_dirty", new Set());
+  writeSet("fs_deleted", new Set());
+  ls.set("fs_owner", "");
+  await getAccount(true);
+  window.dispatchEvent(new Event(ACCOUNT_EVENT));
+  window.dispatchEvent(new Event(EVENT));
+}
+
+export async function afterSignIn() {
+  await getAccount(true);
+  await syncDown();
+  window.dispatchEvent(new Event(ACCOUNT_EVENT));
 }
 
 export function onCardsChange(fn: () => void) {

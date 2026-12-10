@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SyncBanner from "@/app/components/sync-banner";
 import { useEffect, useMemo, useState } from "react";
 import { BarChart } from "@/app/components/charts";
 import { allCards, money, onCardsChange, profitOf, SavedCard } from "@/lib/store";
@@ -77,6 +78,8 @@ export default function Dashboard() {
           <p className="muted">Everything you&apos;ve scanned, listed and sold, in one place.</p>
         </div>
       </div>
+
+      <SyncBanner />
 
       {cards.length === 0 ? (
         <div className="panel empty">

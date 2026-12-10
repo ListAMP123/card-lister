@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SyncBanner from "@/app/components/sync-banner";
 import { useEffect, useMemo, useState } from "react";
 import { LineChart } from "@/app/components/charts";
 import {
@@ -73,6 +74,8 @@ export default function Inventory() {
           </p>
         </div>
       </div>
+
+      <SyncBanner />
 
       <div className="filters">
         <div className="seg" role="tablist" aria-label="Filter by status">
