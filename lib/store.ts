@@ -302,21 +302,23 @@ export function shrinkImage(dataUrl: string, max = 900): Promise<string> {
 }
 
 // Looks up the current market price and adds it to the card's price history.
-export async function checkPrice(card: SavedCard) {
+export async function checkPrice(card: SavedCard): Promise<SavedCard | null> {
   const res = await fetch("/api/price", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(card.info),
   });
   const info = await res.json();
-  if (typeof info.market !== "number") return false;
+  if (typeof info.market !== "number") return null;
+  await queue; // let any pending edits land first
   const fresh = (await allCards()).find((c) => c.id === card.id) ?? card;
-  await putCard({
+  const next: SavedCard = {
     ...fresh,
     market: info.market,
     marketSource: info.source ?? null,
     history: [...(fresh.history ?? []), { t: Date.now(), v: info.market }],
     price: fresh.price || info.market.toFixed(2),
-  });
-  return true;
+  };
+  await putCard(next);
+  return next;
 }

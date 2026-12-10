@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { allCards, CardInfo, checkPrice, onCardsChange, patchCard, putCard, SavedCard, shrinkImage } from "@/lib/store";
+import { allCards, CardInfo, checkPrice, deleteCard, onCardsChange, patchCard, putCard, SavedCard, shrinkImage } from "@/lib/store";
+
+const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
 
 type EbayStatus = { configured: boolean; connected: boolean; sandbox: boolean };
 type Live = { pricing?: boolean; posting?: boolean; postError?: string; postLink?: string };
@@ -41,6 +43,7 @@ export default function Lister() {
   const [ebay, setEbay] = useState<EbayStatus | null>(null);
   const [zip, setZip] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [openEdit, setOpenEdit] = useState<Record<string, boolean>>({});
 
   const setL = (id: string, patch: Live) => setLive((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
   const drafts = cards.filter((c) => c.status === "draft");
@@ -93,42 +96,54 @@ export default function Lister() {
     } catch {}
   }
 
-  async function addPhoto(file: File) {
-    const data = await shrinkImage(await readFile(file));
-    if (!pendingFront) {
-      setPendingFront(data);
-      return;
+  // Photos come in order: front, back, front, back… One photo at a time or a whole stack.
+  async function addPhotos(files: File[]) {
+    if (!files.length) return;
+    const shots = await Promise.all(files.map(async (f) => shrinkImage(await readFile(f))));
+    let front = pendingFront;
+    const pairs: [string, string][] = [];
+    for (const shot of shots) {
+      if (front) {
+        pairs.push([front, shot]);
+        front = null;
+      } else front = shot;
     }
-    const front = pendingFront;
-    setPendingFront(null);
-    const id = `c${Date.now()}`;
-    setPending((p) => [{ id, front, back: data }, ...p]);
+    setPendingFront(front);
+    if (front && pairs.length && files.length > 1) setNotice("Odd number of photos: the last one is waiting for its back photo.");
+    const jobs = pairs.map(([f, b]) => {
+      const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+      setPending((p) => [...p, { id, front: f, back: b }]);
+      return () => readCard(id, f, b);
+    });
+    // Read up to 3 cards at a time.
+    const run = async () => {
+      for (let job = jobs.shift(); job; job = jobs.shift()) await job();
+    };
+    await Promise.all([run(), run(), run()]);
+  }
 
+  async function readCard(id: string, front: string, back: string) {
     let info: CardInfo & { error?: string };
     try {
       const res = await fetch("/api/identify", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ front, back: data }),
+        body: JSON.stringify({ front, back }),
       });
       info = await res.json();
     } catch {
-      info = { error: "Couldn't read this card. Try a clearer photo." };
+      info = { error: "network" };
     }
-
-    if (info.error || !info.cardName) {
-      setPending((p) => p.filter((x) => x.id !== id));
-      setNotice("Couldn't read that card. Try again with a clearer, well-lit photo.");
-      return;
-    }
+    const failed = Boolean(info.error || !info.cardName);
+    const clean: CardInfo = failed ? { flags: ["Couldn't read this card. Fill in the details below."] } : info;
 
     const card: SavedCard = {
       id,
       createdAt: Date.now(),
       front,
-      back: data,
-      info,
-      title: buildTitle(info),
+      back,
+      info: clean,
+      title: failed ? "" : buildTitle(clean),
       price: "",
       market: null,
       history: [],
@@ -136,9 +151,31 @@ export default function Lister() {
     };
     await putCard(card);
     setPending((p) => p.filter((x) => x.id !== id));
+    if (failed) {
+      setOpenEdit((o) => ({ ...o, [id]: true }));
+      return;
+    }
     setL(id, { pricing: true });
-    await checkPrice(card).catch(() => false);
+    const priced = await checkPrice(card).catch(() => null);
+    if (priced) setCards((prev) => prev.map((x) => (x.id === id ? priced : x)));
     setL(id, { pricing: false });
+  }
+
+  function editInfo(c: SavedCard, patch: Partial<CardInfo>) {
+    edit(c.id, { info: { ...c.info, ...patch, flags: (c.info.flags ?? []).filter((f) => !f.startsWith("Couldn't read")) } });
+  }
+
+  async function recheck(c: SavedCard) {
+    setL(c.id, { pricing: true });
+    const priced = await checkPrice(c).catch(() => null);
+    setL(c.id, { pricing: false });
+    if (priced) setCards((prev) => prev.map((x) => (x.id === c.id ? { ...priced, title: x.title } : x)));
+    else setNotice(`No market price found for ${c.info.cardName ?? "that card"}. Check the name and number.`);
+  }
+
+  async function removeDraft(id: string) {
+    setCards((prev) => prev.filter((c) => c.id !== id));
+    await deleteCard(id);
   }
 
   async function disconnect() {
@@ -242,25 +279,51 @@ export default function Lister() {
         </div>
       )}
 
-      <label className="drop">
+      <div className="drop">
         <div className="cam">📷</div>
         <div className="muted">Next photo</div>
         <div className="which">{pendingFront ? "BACK of the card" : "FRONT of the card"}</div>
-        <div className="muted" style={{ marginTop: 8 }}>
-          Tap to take or choose a photo
+        <div className="drop-actions">
+          <label className="btn">
+            Take photo
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                addPhotos(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <label className="btn ghost">
+            Upload a stack
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                addPhotos(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+          </label>
         </div>
-        <input
-          type="file"
-          accept="image/*"
-          capture="environment"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) addPhoto(f);
-            e.target.value = "";
-          }}
-        />
-      </label>
+        <div className="muted small" style={{ marginTop: 10 }}>
+          Uploading a stack? Pick photos in order: front, back, front, back…
+        </div>
+        {pendingFront && (
+          <div className="pending-front">
+            <img src={pendingFront} alt="Front photo waiting for its back" />
+            <span className="muted small">Front saved. Now the back.</span>
+            <button className="linklike small" onClick={() => setPendingFront(null)}>
+              Start over
+            </button>
+          </div>
+        )}
+      </div>
 
       {drafts.length > 0 && (
         <div className="toolbar">
@@ -307,11 +370,59 @@ export default function Lister() {
             <img src={c.front} alt="Card front" />
             <img src={c.back} alt="Card back" />
             <div className="info">
-              <h3>{c.info.cardName ?? "Unknown card"}</h3>
-              <p className="muted">
-                {c.info.setName ?? "Set unknown"} · #{c.info.cardNumber ?? "?"} · {c.info.condition ?? "condition unknown"}
-              </p>
+              <div className="draft-head">
+                <div style={{ minWidth: 0 }}>
+                  <h3>{c.info.cardName || "Unknown card"}</h3>
+                  <p className="muted">
+                    {c.info.setName || "Set unknown"} · #{c.info.cardNumber || "?"} · {c.info.condition || "condition unknown"}
+                  </p>
+                </div>
+                <div className="draft-tools">
+                  <button className="btn ghost small" onClick={() => setOpenEdit((o) => ({ ...o, [c.id]: !o[c.id] }))} aria-expanded={!!openEdit[c.id]}>
+                    {openEdit[c.id] ? "Done" : "Edit details"}
+                  </button>
+                  <button className="btn ghost small danger" onClick={() => removeDraft(c.id)} aria-label={`Delete ${c.info.cardName ?? "card"}`}>
+                    Delete
+                  </button>
+                </div>
+              </div>
               {c.info.flags && c.info.flags.length > 0 && <p className="warn">⚠ {c.info.flags.join(", ")}</p>}
+
+              {openEdit[c.id] && (
+                <div className="edit-box">
+                  <div className="form-grid">
+                    <div>
+                      <label>Card name</label>
+                      <input type="text" value={c.info.cardName ?? ""} onChange={(e) => editInfo(c, { cardName: e.target.value })} />
+                    </div>
+                    <div>
+                      <label>Set</label>
+                      <input type="text" value={c.info.setName ?? ""} onChange={(e) => editInfo(c, { setName: e.target.value })} />
+                    </div>
+                    <div>
+                      <label>Card number</label>
+                      <input type="text" placeholder="e.g. 4/102" value={c.info.cardNumber ?? ""} onChange={(e) => editInfo(c, { cardNumber: e.target.value })} />
+                    </div>
+                    <div>
+                      <label>Condition</label>
+                      <select value={c.info.condition ?? ""} onChange={(e) => editInfo(c, { condition: e.target.value })} style={{ width: "100%" }}>
+                        <option value="">Choose…</option>
+                        {CONDITIONS.map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="row" style={{ marginTop: 4 }}>
+                    <button className="btn ghost small" style={{ flex: "0 0 auto" }} onClick={() => edit(c.id, { title: buildTitle(c.info) })} disabled={!c.info.cardName}>
+                      Rebuild title
+                    </button>
+                    <button className="btn ghost small" style={{ flex: "0 0 auto" }} onClick={() => recheck(c)} disabled={!c.info.cardName || l.pricing}>
+                      Check price again
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <label>eBay title ({c.title.length}/80)</label>
               <input type="text" maxLength={80} value={c.title} onChange={(e) => edit(c.id, { title: e.target.value })} />
