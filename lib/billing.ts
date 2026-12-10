@@ -56,11 +56,100 @@ type StripeSub = {
   trial_end: number | null;
   current_period_end?: number;
   metadata?: { plan?: string };
-  items?: { data?: { current_period_end?: number }[] };
+  items?: { data?: { current_period_end?: number; price?: { lookup_key?: string | null } }[] };
 };
 
+/* ---------- Plan catalog in Stripe ----------
+   Starter and Pro are real Stripe products with monthly prices, found by lookup key and created
+   on first use. Having them as products lets the billing portal offer "Switch plan". */
+const CATALOG: Record<"starter" | "pro", { name: string; cents: number; lookup: string }> = {
+  starter: { name: "FlipSlab Starter", cents: 900, lookup: "flipslab_starter_monthly" },
+  pro: { name: "FlipSlab Pro", cents: 2000, lookup: "flipslab_pro_monthly" },
+};
+const cat = globalThis as unknown as { __fsCatalog?: Promise<Record<"starter" | "pro", { price: string; product: string }>> };
+
+export function planPrices() {
+  if (!cat.__fsCatalog) {
+    cat.__fsCatalog = (async () => {
+      const q = new URLSearchParams({ active: "true", limit: "10" });
+      for (const c of Object.values(CATALOG)) q.append("lookup_keys[]", c.lookup);
+      const found = (await stripe(`prices?${q}`)).data as { id: string; product: string; lookup_key: string }[];
+      const out = {} as Record<"starter" | "pro", { price: string; product: string }>;
+      for (const [id, c] of Object.entries(CATALOG) as ["starter" | "pro", (typeof CATALOG)["starter"]][]) {
+        const hit = found.find((p) => p.lookup_key === c.lookup);
+        if (hit) {
+          out[id] = { price: hit.id, product: hit.product };
+          continue;
+        }
+        const product = await stripe("products", {
+          form: new URLSearchParams({ name: c.name, tax_code: process.env.STRIPE_TAX_CODE ?? "txcd_10103000" }),
+        });
+        const price = await stripe("prices", {
+          form: new URLSearchParams({
+            product: product.id,
+            currency: "usd",
+            unit_amount: String(c.cents),
+            "recurring[interval]": "month",
+            lookup_key: c.lookup,
+          }),
+        });
+        out[id] = { price: price.id, product: product.id };
+      }
+      return out;
+    })().catch((e) => {
+      cat.__fsCatalog = undefined;
+      throw e;
+    });
+  }
+  return cat.__fsCatalog;
+}
+
+// Turns on "Switch plan" in Stripe's billing page, between Starter and Pro.
+const portalReady = globalThis as unknown as { __fsPortal?: Promise<void> };
+export function ensurePortalPlans() {
+  if (!portalReady.__fsPortal) {
+    portalReady.__fsPortal = (async () => {
+      const plans = await planPrices();
+      const cfgs = (await stripe("billing_portal/configurations?is_default=true&limit=1")).data as {
+        id: string;
+        features?: { subscription_update?: { enabled?: boolean; products?: { product: string }[] } };
+      }[];
+      const form = new URLSearchParams({
+        "features[subscription_update][enabled]": "true",
+        "features[subscription_update][default_allowed_updates][0]": "price",
+        "features[subscription_update][proration_behavior]": "create_prorations",
+        "features[subscription_update][products][0][product]": plans.starter.product,
+        "features[subscription_update][products][0][prices][0]": plans.starter.price,
+        "features[subscription_update][products][1][product]": plans.pro.product,
+        "features[subscription_update][products][1][prices][0]": plans.pro.price,
+        "features[subscription_cancel][enabled]": "true",
+        "features[subscription_cancel][mode]": "at_period_end",
+        "features[payment_method_update][enabled]": "true",
+        "features[invoice_history][enabled]": "true",
+      });
+      const cfg = cfgs[0];
+      const have = cfg?.features?.subscription_update;
+      const ok =
+        have?.enabled &&
+        [plans.starter.product, plans.pro.product].every((p) => have.products?.some((x) => x.product === p));
+      if (ok) return;
+      if (cfg) await stripe(`billing_portal/configurations/${cfg.id}`, { form });
+      else {
+        form.set("business_profile[headline]", "Manage your FlipSlab plan");
+        await stripe("billing_portal/configurations", { form });
+      }
+    })().catch((e) => {
+      portalReady.__fsPortal = undefined;
+      throw e;
+    });
+  }
+  return portalReady.__fsPortal;
+}
+
 async function saveSub(uid: string, sub: StripeSub) {
-  const plan = sub.metadata?.plan === "pro" ? "pro" : "starter";
+  // The price on the subscription says which plan it is (it changes when someone switches plans).
+  const lookup = sub.items?.data?.[0]?.price?.lookup_key ?? "";
+  const plan = lookup === CATALOG.pro.lookup ? "pro" : lookup === CATALOG.starter.lookup ? "starter" : sub.metadata?.plan === "pro" ? "pro" : "starter";
   const periodEnd = sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end ?? null;
   await sql()`
     INSERT INTO fs_subs (user_id, customer_id, subscription_id, plan, status, period_end, trial_end, cancel_at_period_end, checked_at)
@@ -92,12 +181,12 @@ export type Billing = {
   hasCustomer: boolean;
 };
 
-export async function subFor(uid: string): Promise<SubRow | null> {
+export async function subFor(uid: string, force = false): Promise<SubRow | null> {
   await ready();
   const [row] = (await sql()`SELECT * FROM fs_subs WHERE user_id = ${uid}`) as unknown as SubRow[];
   if (!row) return null;
   // Refresh from Stripe now and then so cancellations, renewals and failed payments show up.
-  if (row.subscription_id && stripeKey() && Date.now() - new Date(row.checked_at).getTime() > REFRESH_MS) {
+  if (row.subscription_id && stripeKey() && (force || Date.now() - new Date(row.checked_at).getTime() > REFRESH_MS)) {
     try {
       await saveSub(uid, await stripe(`subscriptions/${row.subscription_id}`));
       const [fresh] = (await sql()`SELECT * FROM fs_subs WHERE user_id = ${uid}`) as unknown as SubRow[];
@@ -139,14 +228,14 @@ async function setGuestUsed(n: number) {
   });
 }
 
-export async function billingStatus(): Promise<Billing> {
+export async function billingStatus(refresh = false): Promise<Billing> {
   const uid = await currentUserId();
   const base = { status: null, trialEnd: null, periodEnd: null, cancelAtPeriodEnd: false, hasCustomer: false };
   if (!hasDb()) return { ...base, enabled: false, signedIn: false, plan: "free", planName: "Free", used: 0, limit: null };
   if (!uid) {
     return { ...base, enabled: true, signedIn: false, plan: "free", planName: "Guest", used: await guestUsed(), limit: GUEST_SCANS };
   }
-  const row = await subFor(uid);
+  const row = await subFor(uid, refresh);
   const plan = planOf(row);
   const [u] = await sql()`SELECT scans FROM fs_usage WHERE user_id = ${uid} AND month = ${monthKey()}`;
   const lim = PLANS[plan].scans;

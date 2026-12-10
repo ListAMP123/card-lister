@@ -9,7 +9,7 @@ const PLANS: Record<string, { name: string; cents: number; priceEnv: string }> =
 };
 
 import { currentUserId } from "@/lib/auth";
-import { subFor } from "@/lib/billing";
+import { planPrices, subFor } from "@/lib/billing";
 import { hasDb, ready, sql } from "@/lib/db";
 
 export async function POST(req: Request) {
@@ -63,16 +63,12 @@ export async function POST(req: Request) {
     form.delete("subscription_data[trial_period_days]");
   } else if (email) form.set("customer_email", email);
 
-  const priceId = process.env[chosen.priceEnv];
-  if (priceId) {
-    form.set("line_items[0][price]", priceId);
-  } else {
-    form.set("line_items[0][price_data][currency]", "usd");
-    form.set("line_items[0][price_data][unit_amount]", String(chosen.cents));
-    form.set("line_items[0][price_data][recurring][interval]", "month");
-    form.set("line_items[0][price_data][product_data][name]", chosen.name);
-    // Stripe requires a tax code for subscriptions; this one is "Software as a service".
-    form.set("line_items[0][price_data][product_data][tax_code]", process.env.STRIPE_TAX_CODE ?? "txcd_10103000");
+  // Use the real Starter/Pro products in Stripe (created on first use).
+  try {
+    const prices = await planPrices();
+    form.set("line_items[0][price]", process.env[chosen.priceEnv] ?? prices[plan as "starter" | "pro"].price);
+  } catch {
+    return Response.json({ error: "Checkout isn't available right now." }, { status: 502 });
   }
 
   const res = await fetch(`${process.env.STRIPE_API_BASE ?? "https://api.stripe.com"}/v1/checkout/sessions`, {

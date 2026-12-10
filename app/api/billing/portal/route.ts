@@ -1,5 +1,5 @@
 import { currentUserId } from "@/lib/auth";
-import { stripe, subFor } from "@/lib/billing";
+import { ensurePortalPlans, stripe, subFor } from "@/lib/billing";
 import { hasDb } from "@/lib/db";
 
 // Opens Stripe's billing page where sellers can switch plans, update their card, or cancel.
@@ -10,6 +10,7 @@ export async function POST(req: Request) {
   const sub = await subFor(uid);
   if (!sub?.customer_id) return Response.json({ error: "You don't have a membership yet." }, { status: 400 });
   const origin = req.headers.get("origin") ?? new URL(req.url).origin;
+  await ensurePortalPlans().catch(() => {}); // "Switch plan" is a bonus; the portal still opens without it
   try {
     const session = await stripe("billing_portal/sessions", {
       form: new URLSearchParams({ customer: sub.customer_id, return_url: `${origin}/account` }),

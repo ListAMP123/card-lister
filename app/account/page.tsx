@@ -16,7 +16,7 @@ export default function AccountPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([getBilling(), getAccount()]).then(([b, a]) => {
+    Promise.all([getBilling(true), getAccount()]).then(([b, a]) => {
       setBilling(b);
       setEmail(a.user?.email ?? null);
       setLoaded(true);

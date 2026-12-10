@@ -14,9 +14,9 @@ export type BillingInfo = {
   hasCustomer: boolean;
 };
 
-export async function getBilling(): Promise<BillingInfo | null> {
+export async function getBilling(refresh = false): Promise<BillingInfo | null> {
   try {
-    return await (await fetch("/api/billing/status", { cache: "no-store" })).json();
+    return await (await fetch(`/api/billing/status${refresh ? "?refresh=1" : ""}`, { cache: "no-store" })).json();
   } catch {
     return null;
   }
