@@ -18,12 +18,19 @@ Return ONLY a JSON object with these keys:
   "grade": string | null,
   "certNumber": string | null,
   "condition": "Near Mint" | "Lightly Played" | "Moderately Played" | "Heavily Played" | "Damaged" | null,
+  "finish": "Regular" | "Holo" | "Reverse Holo" | null,
+  "features": string[],
+  "year": string | null,
+  "glare": boolean,
   "flags": string[],
   "confidence": number
 }
 Rules:
 - Use null when you cannot read something. Never guess a card number or set.
 - "flags" lists visible issues: blur, whitening, edge or corner wear, scratches, creases, centering problems, a back that doesn't match the front, or anything that looks counterfeit. Say "possible counterfeit, needs review" rather than claiming it is fake.
+- Glare and light reflections are normal on holo and foil cards. Never refuse or give up because of glare: identify the card from whatever is readable. Set "glare" to true when there is noticeable glare, and do not list glare in "flags".
+- "features" only from this list, and only when clearly visible: "1st Edition", "Shadowless", "Full Art", "Alternate Art", "Secret Rare", "Promo", "Error".
+- "year" is the copyright year printed on the card, if readable.
 - "confidence" is 0 to 1 for how sure you are of the identification.
 - Output JSON only, no commentary.`;
 

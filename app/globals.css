@@ -422,3 +422,27 @@ input[type="email"], input[type="password"] {
 .notice.limit { border-color: rgba(251,191,36,0.5); flex-wrap: wrap; }
 .nav-cta { white-space: nowrap; }
 @media (max-width: 420px) { .hide-xs { display: none; } .nav-links .link { padding: 8px 6px; } }
+
+/* Edit listing */
+.edit-section { font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: #c4b5fd; margin-bottom: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn { border: 1px solid var(--line); background: rgba(0,0,0,0.3); color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+.chip-btn.on { background: rgba(139,92,246,0.25); border-color: rgba(139,92,246,0.6); color: var(--text); }
+.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; margin: 0 0 10px; cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: #8b5cf6; }
+textarea { width: 100%; background: rgba(0,0,0,0.35); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; font: inherit; resize: vertical; }
+
+/* Extra photos */
+.photo-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.photo-thumb { position: relative; }
+.photo-thumb img { width: 44px; height: 60px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+.card-row .photo-thumb img { width: 44px; }
+.photo-x { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: #1b1b2b; color: var(--text); font-size: 14px; line-height: 1; cursor: pointer; }
+.photo-add { width: 44px; height: 60px; border-radius: 6px; border: 1.5px dashed rgba(139,92,246,0.6); display: grid; place-content: center; text-align: center; cursor: pointer; color: #c4b5fd; font-weight: 700; line-height: 1.1; font-size: 16px; }
+.photo-add .small { font-size: 10px; }
+.photo-pick { padding: 0; border: 2px solid transparent; border-radius: 8px; background: none; cursor: pointer; }
+.photo-pick img { width: 40px; height: 54px; object-fit: cover; border-radius: 6px; display: block; }
+.photo-pick.on { border-color: #8b5cf6; }
+.notice.glare { border-color: rgba(34,211,238,0.45); }
+.glare-modal { max-width: 440px; }
+.glare-tips { margin: 12px 0 0 18px; display: grid; gap: 6px; }

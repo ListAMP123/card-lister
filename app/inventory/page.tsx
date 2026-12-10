@@ -144,7 +144,8 @@ export default function Inventory() {
 function CardDetail({ card, onClose }: { card: SavedCard; onClose: () => void }) {
   const [refreshing, setRefreshing] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [face, setFace] = useState<"front" | "back">("front");
+  const [face, setFace] = useState<number>(0); // 0 front, 1 back, 2+ extra photos
+  const photos = [card.front, card.back, ...(card.extras ?? [])];
   const [form, setForm] = useState({
     cost: card.cost?.toString() ?? "",
     soldPrice: card.soldPrice?.toString() ?? "",
@@ -216,14 +217,13 @@ function CardDetail({ card, onClose }: { card: SavedCard; onClose: () => void })
 
         <div className="detail">
           <div className="detail-img">
-            <img src={face === "front" ? card.front : card.back} alt={`Card ${face}`} />
-            <div className="seg small-seg">
-              <button className={face === "front" ? "on" : ""} onClick={() => setFace("front")}>
-                Front
-              </button>
-              <button className={face === "back" ? "on" : ""} onClick={() => setFace("back")}>
-                Back
-              </button>
+            <img src={photos[face] ?? card.front} alt={face === 0 ? "Card front" : face === 1 ? "Card back" : `Photo ${face + 1}`} />
+            <div className="photo-strip" style={{ marginTop: 10 }}>
+              {photos.map((p, i) => (
+                <button key={i} className={`photo-pick${face === i ? " on" : ""}`} onClick={() => setFace(i)} aria-label={i === 0 ? "Front" : i === 1 ? "Back" : `Photo ${i + 1}`}>
+                  <img src={p} alt="" />
+                </button>
+              ))}
             </div>
           </div>
 

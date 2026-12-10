@@ -21,6 +21,7 @@ type Body = {
   zip: string;
   front: string;
   back: string;
+  extras?: string[];
   card: {
     cardName?: string;
     setName?: string | null;
@@ -29,7 +30,11 @@ type Body = {
     language?: string | null;
     isGraded?: boolean;
     condition?: string | null;
+    finish?: string | null;
+    features?: string[];
+    year?: string | null;
   };
+  listing?: { description?: string; bestOffer?: boolean; quantity?: number };
 };
 
 async function uploadImage(token: string, dataUrl: string) {
@@ -68,7 +73,9 @@ export async function POST(req: Request) {
 
   try {
     // 1. Photos
-    const imageUrls = [await uploadImage(token, b.front), await uploadImage(token, b.back)];
+    const shots = [b.front, b.back, ...(Array.isArray(b.extras) ? b.extras.slice(0, 8) : [])].filter((x) => typeof x === "string" && x.startsWith("data:image/"));
+    const imageUrls: string[] = [];
+    for (const shot of shots) imageUrls.push(await uploadImage(token, shot));
 
     // 2. Ship-from location (one per ZIP; 409 means it already exists)
     const locationKey = `flipslab-${b.zip}`;
@@ -107,12 +114,23 @@ export async function POST(req: Request) {
     if (c.setName) aspects["Set"] = [c.setName];
     if (c.cardNumber) aspects["Card Number"] = [c.cardNumber];
     if (c.rarity) aspects["Rarity"] = [c.rarity];
-    aspects["Language"] = [c.language ?? "English"];
+    aspects["Language"] = [c.language || "English"];
+    if (c.finish) aspects["Finish"] = [c.finish];
+    if (c.features?.length) aspects["Features"] = c.features.slice(0, 10);
+    if (c.year) aspects["Year Manufactured"] = [c.year];
+    aspects["Manufacturer"] = ["The Pokémon Company"];
+    const qty = Math.min(99, Math.max(1, Math.floor(Number(b.listing?.quantity) || 1)));
+    const esc = (t: string) => t.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
+    const description = (b.listing?.description?.trim() || b.title)
+      .slice(0, 4000)
+      .split(/\n{2,}/)
+      .map((para) => `<p>${esc(para).replace(/\n/g, "<br>")}</p>`)
+      .join("");
 
     const item = await ebayFetch(token, `/sell/inventory/v1/inventory_item/${sku}`, {
       method: "PUT",
       body: JSON.stringify({
-        availability: { shipToLocationAvailability: { quantity: 1 } },
+        availability: { shipToLocationAvailability: { quantity: qty } },
         condition: "USED_VERY_GOOD",
         conditionDescriptors: [{ name: "40001", values: [CARD_CONDITION[c.condition ?? ""] ?? "400010"] }],
         product: { title: b.title.slice(0, 80), aspects, imageUrls },
@@ -127,11 +145,16 @@ export async function POST(req: Request) {
         sku,
         marketplaceId: "EBAY_US",
         format: "FIXED_PRICE",
-        availableQuantity: 1,
+        availableQuantity: qty,
         categoryId: CATEGORY_CCG_SINGLES,
         merchantLocationKey: locationKey,
-        listingDescription: `<p>${b.title}</p><p>Photos show the exact card you will receive.</p>`,
-        listingPolicies: { fulfillmentPolicyId, paymentPolicyId, returnPolicyId },
+        listingDescription: description,
+        listingPolicies: {
+          fulfillmentPolicyId,
+          paymentPolicyId,
+          returnPolicyId,
+          ...(b.listing?.bestOffer ? { bestOfferTerms: { bestOfferEnabled: true } } : {}),
+        },
         pricingSummary: { price: { value: price.toFixed(2), currency: "USD" } },
       }),
     });

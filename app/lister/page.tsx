@@ -6,6 +6,11 @@ import { BillingInfo, getBilling } from "@/lib/billing-client";
 import { allCards, CardInfo, checkPrice, deleteCard, onCardsChange, patchCard, putCard, SavedCard, shrinkImage } from "@/lib/store";
 
 const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
+const LANGUAGES = ["English", "Japanese", "Korean", "Chinese", "French", "German", "Italian", "Spanish", "Portuguese"];
+const FINISHES = ["Regular", "Holo", "Reverse Holo"];
+const FEATURES = ["1st Edition", "Shadowless", "Full Art", "Alternate Art", "Secret Rare", "Promo", "Error"];
+const defaultDescription = (c: SavedCard) =>
+  `${c.title || c.info.cardName || "Pokémon card"}\n\nCondition: ${c.info.condition || "see photos"}.\nYou'll receive the exact card in the photos. Ships in a penny sleeve and toploader.`;
 
 type EbayStatus = { configured: boolean; connected: boolean; sandbox: boolean };
 type Live = { pricing?: boolean; posting?: boolean; postError?: string; postLink?: string };
@@ -24,6 +29,9 @@ function buildTitle(c: CardInfo) {
     c.cardName,
     c.cardNumber ? `#${c.cardNumber}` : null,
     c.setName,
+    (c.features ?? []).includes("1st Edition") ? "1st Edition" : null,
+    (c.features ?? []).includes("Shadowless") ? "Shadowless" : null,
+    c.finish && c.finish !== "Regular" ? c.finish : null,
     c.rarity,
     c.isGraded && c.grader ? `${c.grader} ${c.grade ?? ""}`.trim() : null,
     c.language && c.language.toLowerCase() !== "english" ? c.language : null,
@@ -46,6 +54,8 @@ export default function Lister() {
   const [notice, setNotice] = useState<string | null>(null);
   const [openEdit, setOpenEdit] = useState<Record<string, boolean>>({});
   const [billing, setBilling] = useState<BillingInfo | null>(null);
+  const [glareTip, setGlareTip] = useState<"banner" | "popup" | null>(null);
+  const [glareMute, setGlareMute] = useState(false);
   const [limitHit, setLimitHit] = useState<{ message: string; signedIn: boolean } | null>(null);
   const refreshBilling = () => getBilling().then(setBilling);
 
@@ -142,6 +152,9 @@ export default function Lister() {
     }
     if (info.limitReached) setLimitHit({ message: info.error ?? "You're out of scans.", signedIn: Boolean(info.signedIn) });
     refreshBilling();
+    const isGlare = (f: string) => /glare|reflect/i.test(f);
+    if (info.glare || (info.flags ?? []).some(isGlare)) noteGlare();
+    info.flags = (info.flags ?? []).filter((f) => !isGlare(f));
     const failed = Boolean(info.error || !info.cardName);
     const clean: CardInfo = failed
       ? { flags: [info.limitReached ? "Couldn't read this card: you're out of scans. Fill in the details below or upgrade." : "Couldn't read this card. Fill in the details below."] }
@@ -183,6 +196,38 @@ export default function Lister() {
     else setNotice(`No market price found for ${c.info.cardName ?? "that card"}. Check the name and number.`);
   }
 
+  // Glare is normal on holo cards. Gently explain it a couple of times, then a pop-up the
+  // seller can turn off for good.
+  function noteGlare() {
+    let seen = 0;
+    try {
+      if (localStorage.getItem("fs_glare_off") === "1") return;
+      seen = Number(localStorage.getItem("fs_glare_seen") ?? "0");
+      localStorage.setItem("fs_glare_seen", String(seen + 1));
+    } catch {}
+    setGlareTip((cur) => cur ?? (seen < 2 ? "banner" : "popup"));
+  }
+  function closeGlare() {
+    if (glareMute) {
+      try {
+        localStorage.setItem("fs_glare_off", "1");
+      } catch {}
+    }
+    setGlareTip(null);
+  }
+
+  // Extra photos beyond front and back (up to 8; eBay shows them all).
+  async function addExtras(c: SavedCard, files: File[]) {
+    const room = 8 - (c.extras?.length ?? 0);
+    if (room <= 0) return setNotice("That card already has the most photos (10 in total).");
+    const shots = await Promise.all(files.slice(0, room).map(async (f) => shrinkImage(await readFile(f), 800)));
+    edit(c.id, { extras: [...(c.extras ?? []), ...shots] });
+    if (files.length > room) setNotice(`Added ${room}. Each card can have up to 10 photos.`);
+  }
+  function removeExtra(c: SavedCard, i: number) {
+    edit(c.id, { extras: (c.extras ?? []).filter((_, j) => j !== i) });
+  }
+
   async function removeDraft(id: string) {
     setCards((prev) => prev.filter((c) => c.id !== id));
     await deleteCard(id);
@@ -193,23 +238,66 @@ export default function Lister() {
     setEbay((e) => (e ? { ...e, connected: false } : e));
   }
 
-  async function postToEbay(c: SavedCard) {
+  // Returns "ok", "error", or "stop" (a problem with the eBay account that would fail every card).
+  let lastPostError = "";
+  async function postToEbay(c: SavedCard, quiet = false): Promise<"ok" | "error" | "stop"> {
     setL(c.id, { posting: true, postError: undefined, postLink: undefined });
     try {
       const res = await fetch("/api/ebay/list", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: c.title, price: c.price, zip, front: c.front, back: c.back, card: c.info }),
+        body: JSON.stringify({
+          title: c.title,
+          price: c.price,
+          zip,
+          front: c.front,
+          back: c.back,
+          extras: c.extras ?? [],
+          card: c.info,
+          listing: { ...c.listing, description: c.listing?.description ?? defaultDescription(c) },
+        }),
       });
       const data = await res.json();
       if (data.url) {
         await patchCard(c.id, { status: "listed", listingUrl: data.url });
         setL(c.id, { posting: false });
-        setNotice("Listed on eBay. You'll find it in your inventory.");
-      } else setL(c.id, { posting: false, postError: data.error ?? "Posting failed", postLink: data.link });
+        if (!quiet) setNotice("Listed on eBay. You'll find it in your inventory.");
+        return "ok";
+      }
+      lastPostError = data.error ?? "Posting failed";
+      setL(c.id, { posting: false, postError: lastPostError, postLink: data.link });
+      return data.link || res.status === 401 ? "stop" : "error";
     } catch {
       setL(c.id, { posting: false, postError: "Posting failed" });
+      return "error";
     }
+  }
+
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
+  async function postAll() {
+    const ready = drafts.filter((c) => c.title && c.price && !c.info.isGraded);
+    if (!ready.length) return;
+    setNotice(null);
+    let ok = 0;
+    let failed = 0;
+    setBulk({ done: 0, total: ready.length });
+    for (const [i, c] of ready.entries()) {
+      const r = await postToEbay(c, true);
+      if (r === "ok") ok++;
+      else failed++;
+      setBulk({ done: i + 1, total: ready.length });
+      if (r === "stop") {
+        setBulk(null);
+        setNotice(`Stopped after ${ok} posted. ${lastPostError || "eBay needs something fixed on your account first."}`);
+        return;
+      }
+    }
+    setBulk(null);
+    setNotice(
+      failed
+        ? `Posted ${ok} of ${ready.length} to eBay. ${failed} need a look (see the red notes below).`
+        : `Posted all ${ok} card${ok === 1 ? "" : "s"} to eBay. They're in your inventory now.`,
+    );
   }
 
   function exportCsv() {
@@ -254,6 +342,41 @@ export default function Lister() {
           </span>
           <div className="meter" aria-hidden>
             <span style={{ width: `${Math.min(100, (billing.used / billing.limit) * 100)}%` }} className={billing.used / billing.limit >= 0.9 ? "hot" : ""} />
+          </div>
+        </div>
+      )}
+
+      {glareTip === "banner" && (
+        <div className="panel notice glare">
+          <span>
+            <b>A little glare is fine.</b> <span className="muted">Holo cards always shine a bit. If a card doesn&apos;t read right, tilt it slightly or turn off overhead lights and retake it.</span>
+          </span>
+          <button className="x" onClick={() => setGlareTip(null)} aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
+
+      {glareTip === "popup" && (
+        <div className="modal-back" onClick={closeGlare}>
+          <div className="modal panel glare-modal" role="dialog" aria-modal="true" aria-label="Tips for glare" onClick={(e) => e.stopPropagation()}>
+            <h3>Getting glare in your photos?</h3>
+            <p className="muted" style={{ marginTop: 8 }}>
+              That&apos;s normal on holo and foil cards, and FlipSlab still reads them. For your best listing photos:
+            </p>
+            <ul className="glare-tips">
+              <li>Tilt the card a little away from the light.</li>
+              <li>Use soft window light instead of a lamp or overhead light.</li>
+              <li>Turn off your phone&apos;s flash.</li>
+              <li>Add an extra close-up photo if the glare covers the corners or edges.</li>
+            </ul>
+            <label className="check" style={{ marginTop: 14 }}>
+              <input type="checkbox" checked={glareMute} onChange={(e) => setGlareMute(e.target.checked)} />
+              Don&apos;t show glare tips again
+            </label>
+            <button className="btn" style={{ width: "100%", marginTop: 6 }} onClick={closeGlare}>
+              Got it
+            </button>
           </div>
         </div>
       )}
@@ -365,9 +488,14 @@ export default function Lister() {
             <button className="btn ghost small" disabled={readyCount === 0} onClick={markListed}>
               Mark ready as listed
             </button>
-            <button className="btn small" disabled={readyCount === 0} onClick={exportCsv}>
+            <button className={`btn small${ebay?.connected ? " ghost" : ""}`} disabled={readyCount === 0} onClick={exportCsv}>
               Download eBay batch (CSV)
             </button>
+            {ebay?.connected && (
+              <button className="btn small" disabled={readyCount === 0 || zip.length !== 5 || bulk !== null} onClick={postAll}>
+                {bulk ? `Posting ${bulk.done} of ${bulk.total}…` : `Post all ${readyCount} to eBay`}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -401,6 +529,33 @@ export default function Lister() {
             <img src={c.front} alt="Card front" />
             <img src={c.back} alt="Card back" />
             <div className="info">
+              <div className="photo-strip" aria-label="Photos">
+                {(c.extras ?? []).map((x, i) => (
+                  <div key={i} className="photo-thumb">
+                    <img src={x} alt={`Extra photo ${i + 1}`} />
+                    <button className="photo-x" onClick={() => removeExtra(c, i)} aria-label={`Remove photo ${i + 1}`}>
+                      ×
+                    </button>
+                  </div>
+                ))}
+                {(c.extras?.length ?? 0) < 8 && (
+                  <label className="photo-add" title="Add more photos">
+                    <span>＋</span>
+                    <span className="small">Photos</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        addExtras(c, Array.from(e.target.files ?? []));
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
+                <span className="muted small">{2 + (c.extras?.length ?? 0)} of 10 photos</span>
+              </div>
               <div className="draft-head">
                 <div style={{ minWidth: 0 }}>
                   <h3>{c.info.cardName || "Unknown card"}</h3>
@@ -410,7 +565,7 @@ export default function Lister() {
                 </div>
                 <div className="draft-tools">
                   <button className="btn ghost small" onClick={() => setOpenEdit((o) => ({ ...o, [c.id]: !o[c.id] }))} aria-expanded={!!openEdit[c.id]}>
-                    {openEdit[c.id] ? "Done" : "Edit details"}
+                    {openEdit[c.id] ? "Done" : "Edit listing"}
                   </button>
                   <button className="btn ghost small danger" onClick={() => removeDraft(c.id)} aria-label={`Delete ${c.info.cardName ?? "card"}`}>
                     Delete
@@ -421,6 +576,7 @@ export default function Lister() {
 
               {openEdit[c.id] && (
                 <div className="edit-box">
+                  <div className="edit-section">Card details</div>
                   <div className="form-grid">
                     <div>
                       <label>Card name</label>
@@ -435,6 +591,10 @@ export default function Lister() {
                       <input type="text" placeholder="e.g. 4/102" value={c.info.cardNumber ?? ""} onChange={(e) => editInfo(c, { cardNumber: e.target.value })} />
                     </div>
                     <div>
+                      <label>Rarity</label>
+                      <input type="text" placeholder="e.g. Holo Rare" value={c.info.rarity ?? ""} onChange={(e) => editInfo(c, { rarity: e.target.value })} />
+                    </div>
+                    <div>
                       <label>Condition</label>
                       <select value={c.info.condition ?? ""} onChange={(e) => editInfo(c, { condition: e.target.value })} style={{ width: "100%" }}>
                         <option value="">Choose…</option>
@@ -443,8 +603,75 @@ export default function Lister() {
                         ))}
                       </select>
                     </div>
+                    <div>
+                      <label>Language</label>
+                      <select value={c.info.language || "English"} onChange={(e) => editInfo(c, { language: e.target.value })} style={{ width: "100%" }}>
+                        {LANGUAGES.map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Finish</label>
+                      <select value={c.info.finish ?? ""} onChange={(e) => editInfo(c, { finish: e.target.value || null })} style={{ width: "100%" }}>
+                        <option value="">Not set</option>
+                        {FINISHES.map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Year</label>
+                      <input type="text" inputMode="numeric" maxLength={4} placeholder="e.g. 1999" value={c.info.year ?? ""} onChange={(e) => editInfo(c, { year: e.target.value.replace(/\D/g, "") || null })} />
+                    </div>
                   </div>
-                  <div className="row" style={{ marginTop: 4 }}>
+                  <label>Features</label>
+                  <div className="chips">
+                    {FEATURES.map((f) => {
+                      const on = (c.info.features ?? []).includes(f);
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          className={`chip-btn${on ? " on" : ""}`}
+                          aria-pressed={on}
+                          onClick={() => editInfo(c, { features: on ? (c.info.features ?? []).filter((x) => x !== f) : [...(c.info.features ?? []), f] })}
+                        >
+                          {f}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="edit-section" style={{ marginTop: 18 }}>
+                    Listing
+                  </div>
+                  <div className="form-grid">
+                    <div>
+                      <label>Quantity</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={c.listing?.quantity ?? 1}
+                        onChange={(e) => edit(c.id, { listing: { ...c.listing, quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)) } })}
+                      />
+                    </div>
+                    <div style={{ display: "flex", alignItems: "flex-end" }}>
+                      <label className="check">
+                        <input type="checkbox" checked={!!c.listing?.bestOffer} onChange={(e) => edit(c.id, { listing: { ...c.listing, bestOffer: e.target.checked } })} />
+                        Accept offers
+                      </label>
+                    </div>
+                  </div>
+                  <label>Description</label>
+                  <textarea
+                    rows={4}
+                    value={c.listing?.description ?? defaultDescription(c)}
+                    onChange={(e) => edit(c.id, { listing: { ...c.listing, description: e.target.value } })}
+                  />
+
+                  <div className="row" style={{ marginTop: 10 }}>
                     <button className="btn ghost small" style={{ flex: "0 0 auto" }} onClick={() => edit(c.id, { title: buildTitle(c.info) })} disabled={!c.info.cardName}>
                       Rebuild title
                     </button>
@@ -485,7 +712,7 @@ export default function Lister() {
 
               {ebay?.connected && (
                 <div style={{ marginTop: 14 }}>
-                  <button className="btn small" disabled={l.posting || !c.title || !c.price || zip.length !== 5} onClick={() => postToEbay(c)}>
+                  <button className="btn small" disabled={l.posting || bulk !== null || !c.title || !c.price || zip.length !== 5} onClick={() => postToEbay(c)}>
                     {l.posting ? "Posting…" : "Post to eBay"}
                   </button>
                   {zip.length !== 5 && <span className="muted"> Add your ship-from ZIP above first.</span>}

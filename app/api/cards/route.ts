@@ -20,7 +20,7 @@ export async function GET(req: Request) {
   if (!uid) return Response.json({ error: "Sign in first." }, { status: 401 });
   const url = new URL(req.url);
   const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
-  const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit")) || 10));
+  const limit = Math.min(10, Math.max(1, Number(url.searchParams.get("limit")) || 5));
   const rows = await sql()`
     SELECT data, front, back FROM fs_cards WHERE user_id = ${uid}
     ORDER BY created_at DESC, id LIMIT ${limit + 1} OFFSET ${offset}`;
@@ -38,6 +38,10 @@ export async function PUT(req: Request) {
   const { front = "", back = "", ...data } = card;
   if (typeof front !== "string" || typeof back !== "string" || front.length > MAX_PHOTO || back.length > MAX_PHOTO) {
     return Response.json({ error: "Photo too large" }, { status: 413 });
+  }
+  const extras: unknown = data.extras;
+  if (extras !== undefined && (!Array.isArray(extras) || extras.length > 8 || extras.some((x) => typeof x !== "string" || x.length > MAX_PHOTO))) {
+    return Response.json({ error: "Too many or too large extra photos" }, { status: 413 });
   }
   const createdAt = Number(data.createdAt) || Date.now();
   await sql()`

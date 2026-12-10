@@ -14,6 +14,18 @@ export type CardInfo = {
   grade?: string | null;
   condition?: string | null;
   flags?: string[];
+  // Extra eBay item specifics the seller can fill in
+  finish?: string | null; // Regular, Holo, Reverse Holo
+  features?: string[]; // 1st Edition, Shadowless, Full Art…
+  year?: string | null;
+  glare?: boolean;
+};
+
+// How the eBay listing itself is set up.
+export type ListingOptions = {
+  description?: string;
+  bestOffer?: boolean;
+  quantity?: number;
 };
 
 export type PricePoint = { t: number; v: number };
@@ -25,6 +37,7 @@ export type SavedCard = {
   createdAt: number;
   front: string;
   back: string;
+  extras?: string[]; // more photos: corners, edges, close-ups (front and back are always first)
   info: CardInfo;
   title: string;
   price: string; // asking price
@@ -38,6 +51,7 @@ export type SavedCard = {
   soldAt?: number | null;
   fees?: number | null;
   shipping?: number | null;
+  listing?: ListingOptions;
 };
 
 const DB = "flipslab";
@@ -228,8 +242,8 @@ export function syncDown(): Promise<void> {
     await push();
 
     const server: SavedCard[] = [];
-    for (let offset = 0; ; offset += 10) {
-      const res = await fetch(`/api/cards?offset=${offset}&limit=10`, { cache: "no-store" });
+    for (let offset = 0; ; offset += 5) {
+      const res = await fetch(`/api/cards?offset=${offset}&limit=5`, { cache: "no-store" });
       if (!res.ok) return;
       const page = (await res.json()) as { cards: SavedCard[]; more: boolean };
       server.push(...page.cards);
