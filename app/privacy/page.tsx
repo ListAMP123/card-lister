@@ -1,4 +1,4 @@
-export const metadata = { title: "Privacy | FlipSlab" };
+export const metadata = { title: "Privacy" };
 
 export default function Privacy() {
   return (
