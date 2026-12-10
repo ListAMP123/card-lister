@@ -1,0 +1,200 @@
+// Memberships: which plan a seller is on, and how many card scans they have left.
+// Stripe is the source of truth. We store a copy and refresh it from Stripe every so often,
+// so no webhook setup is needed.
+import { cookies } from "next/headers";
+import { createHash, createHmac } from "node:crypto";
+import { currentUserId } from "./auth";
+import { hasDb, ready, sql } from "./db";
+
+export type PlanId = "free" | "starter" | "pro";
+
+export const PLANS: Record<PlanId, { name: string; scans: number }> = {
+  free: { name: "Free", scans: 10 },
+  starter: { name: "Starter", scans: 100 },
+  pro: { name: "Pro", scans: Infinity },
+};
+export const GUEST_SCANS = 5;
+
+const ACTIVE = new Set(["trialing", "active", "past_due"]);
+const REFRESH_MS = 60 * 60 * 1000;
+
+export function stripeKey() {
+  return process.env.STRIPE_SECRET_KEY ?? null;
+}
+
+export async function stripe(path: string, init: { method?: string; form?: URLSearchParams } = {}) {
+  const key = stripeKey();
+  if (!key) throw new Error("Payments aren't set up yet.");
+  const res = await fetch(`${process.env.STRIPE_API_BASE ?? "https://api.stripe.com"}/v1/${path}`, {
+    method: init.method ?? (init.form ? "POST" : "GET"),
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" },
+    body: init.form,
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(json?.error?.message ?? "Stripe error");
+  return json;
+}
+
+const monthKey = () => new Date().toISOString().slice(0, 7);
+
+type SubRow = {
+  customer_id: string | null;
+  subscription_id: string | null;
+  plan: string | null;
+  status: string | null;
+  period_end: string | null;
+  trial_end: string | null;
+  cancel_at_period_end: boolean;
+  checked_at: Date;
+};
+
+type StripeSub = {
+  id: string;
+  customer: string;
+  status: string;
+  cancel_at_period_end: boolean;
+  trial_end: number | null;
+  current_period_end?: number;
+  metadata?: { plan?: string };
+  items?: { data?: { current_period_end?: number }[] };
+};
+
+async function saveSub(uid: string, sub: StripeSub) {
+  const plan = sub.metadata?.plan === "pro" ? "pro" : "starter";
+  const periodEnd = sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end ?? null;
+  await sql()`
+    INSERT INTO fs_subs (user_id, customer_id, subscription_id, plan, status, period_end, trial_end, cancel_at_period_end, checked_at)
+    VALUES (${uid}, ${sub.customer}, ${sub.id}, ${plan}, ${sub.status}, ${periodEnd}, ${sub.trial_end}, ${sub.cancel_at_period_end}, now())
+    ON CONFLICT (user_id) DO UPDATE SET
+      customer_id = EXCLUDED.customer_id, subscription_id = EXCLUDED.subscription_id, plan = EXCLUDED.plan,
+      status = EXCLUDED.status, period_end = EXCLUDED.period_end, trial_end = EXCLUDED.trial_end,
+      cancel_at_period_end = EXCLUDED.cancel_at_period_end, checked_at = now()`;
+}
+
+// Called when a seller comes back from Stripe Checkout.
+export async function recordCheckout(uid: string, sessionId: string) {
+  const session = await stripe(`checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=subscription`);
+  if (session.client_reference_id !== uid) throw new Error("This checkout belongs to a different account.");
+  if (session.subscription && typeof session.subscription === "object") await saveSub(uid, session.subscription);
+}
+
+export type Billing = {
+  enabled: boolean;
+  signedIn: boolean;
+  plan: PlanId;
+  planName: string;
+  status: string | null;
+  trialEnd: number | null;
+  periodEnd: number | null;
+  cancelAtPeriodEnd: boolean;
+  used: number;
+  limit: number | null; // null = unlimited
+  hasCustomer: boolean;
+};
+
+export async function subFor(uid: string): Promise<SubRow | null> {
+  await ready();
+  const [row] = (await sql()`SELECT * FROM fs_subs WHERE user_id = ${uid}`) as unknown as SubRow[];
+  if (!row) return null;
+  // Refresh from Stripe now and then so cancellations, renewals and failed payments show up.
+  if (row.subscription_id && stripeKey() && Date.now() - new Date(row.checked_at).getTime() > REFRESH_MS) {
+    try {
+      await saveSub(uid, await stripe(`subscriptions/${row.subscription_id}`));
+      const [fresh] = (await sql()`SELECT * FROM fs_subs WHERE user_id = ${uid}`) as unknown as SubRow[];
+      return fresh ?? row;
+    } catch {
+      return row;
+    }
+  }
+  return row;
+}
+
+function planOf(row: SubRow | null): PlanId {
+  if (!row || !row.status || !ACTIVE.has(row.status)) return "free";
+  return row.plan === "pro" ? "pro" : "starter";
+}
+
+/* Guests get a few scans, counted in a signed cookie. */
+const GUEST_COOKIE = "fs_guest";
+const guestSig = (n: number) =>
+  createHmac("sha256", createHash("sha256").update(`guest:${process.env.DATABASE_URL ?? ""}`).digest())
+    .update(String(n))
+    .digest("base64url")
+    .slice(0, 16);
+
+async function guestUsed() {
+  const raw = (await cookies()).get(GUEST_COOKIE)?.value ?? "";
+  const [n, sig] = raw.split(".");
+  const num = Number(n);
+  return Number.isInteger(num) && num >= 0 && sig === guestSig(num) ? num : 0;
+}
+
+async function setGuestUsed(n: number) {
+  (await cookies()).set(GUEST_COOKIE, `${n}.${guestSig(n)}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365,
+  });
+}
+
+export async function billingStatus(): Promise<Billing> {
+  const uid = await currentUserId();
+  const base = { status: null, trialEnd: null, periodEnd: null, cancelAtPeriodEnd: false, hasCustomer: false };
+  if (!hasDb()) return { ...base, enabled: false, signedIn: false, plan: "free", planName: "Free", used: 0, limit: null };
+  if (!uid) {
+    return { ...base, enabled: true, signedIn: false, plan: "free", planName: "Guest", used: await guestUsed(), limit: GUEST_SCANS };
+  }
+  const row = await subFor(uid);
+  const plan = planOf(row);
+  const [u] = await sql()`SELECT scans FROM fs_usage WHERE user_id = ${uid} AND month = ${monthKey()}`;
+  const lim = PLANS[plan].scans;
+  return {
+    enabled: true,
+    signedIn: true,
+    plan,
+    planName: PLANS[plan].name,
+    status: row?.status ?? null,
+    trialEnd: row?.trial_end ? Number(row.trial_end) : null,
+    periodEnd: row?.period_end ? Number(row.period_end) : null,
+    cancelAtPeriodEnd: Boolean(row?.cancel_at_period_end),
+    used: u?.scans ?? 0,
+    limit: Number.isFinite(lim) ? lim : null,
+    hasCustomer: Boolean(row?.customer_id),
+  };
+}
+
+// Uses up one scan if the seller has one left. Returns a refund function in case the scan fails.
+export async function useScan(): Promise<{ ok: true; refund: () => Promise<void> } | { ok: false; message: string; signedIn: boolean }> {
+  if (!hasDb()) return { ok: true, refund: async () => {} };
+  const uid = await currentUserId();
+  if (!uid) {
+    const used = await guestUsed();
+    if (used >= GUEST_SCANS) {
+      return { ok: false, signedIn: false, message: `You've used your ${GUEST_SCANS} free scans. Create a free account for 10 more every month.` };
+    }
+    await setGuestUsed(used + 1);
+    return { ok: true, refund: async () => setGuestUsed(Math.max(0, used)) };
+  }
+  await ready();
+  const plan = planOf(await subFor(uid));
+  const lim = PLANS[plan].scans;
+  const month = monthKey();
+  const cap = Number.isFinite(lim) ? lim : 2_000_000_000;
+  const rows = await sql()`
+    INSERT INTO fs_usage (user_id, month, scans) VALUES (${uid}, ${month}, 1)
+    ON CONFLICT (user_id, month) DO UPDATE SET scans = fs_usage.scans + 1
+    WHERE fs_usage.scans < ${cap}
+    RETURNING scans`;
+  if (!rows.length) {
+    const next = plan === "free" ? "Start a free trial of Starter for 100 scans a month" : "Upgrade to Pro for unlimited scans";
+    return { ok: false, signedIn: true, message: `You've used all ${lim} scans on ${PLANS[plan].name} this month. ${next}.` };
+  }
+  return {
+    ok: true,
+    refund: async () => {
+      await sql()`UPDATE fs_usage SET scans = GREATEST(0, scans - 1) WHERE user_id = ${uid} AND month = ${month}`;
+    },
+  };
+}

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { useScan } from "@/lib/billing";
 
 // Reads one card from its front and back photos and returns structured details.
 // Needs ANTHROPIC_API_KEY set in Vercel (never committed to the code).
@@ -37,13 +38,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Front and back photos are both required" }, { status: 400 });
   }
 
+  // Each read uses one scan from the seller's plan. Failed reads are given back.
+  const scan = await useScan();
+  if (!scan.ok) {
+    return NextResponse.json({ error: scan.message, limitReached: true, signedIn: scan.signedIn }, { status: 402 });
+  }
+
   const toImage = (dataUrl: string) => {
     const [meta, data] = dataUrl.split(",");
     const mediaType = meta.slice(5, meta.indexOf(";"));
     return { type: "image", source: { type: "base64", media_type: mediaType, data } };
   };
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+  const res = await fetch(`${process.env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com"}/v1/messages`, {
+    signal: AbortSignal.timeout(45_000),
     method: "POST",
     headers: {
       "x-api-key": apiKey,
@@ -66,11 +74,11 @@ export async function POST(req: Request) {
         },
       ],
     }),
-  });
+  }).catch(() => null);
 
-  if (!res.ok) {
-    const detail = await res.text();
-    return NextResponse.json({ error: "AI request failed", detail }, { status: 502 });
+  if (!res || !res.ok) {
+    await scan.refund();
+    return NextResponse.json({ error: "Card reading is busy right now. Try again in a moment." }, { status: 502 });
   }
 
   const json = await res.json();
@@ -82,9 +90,7 @@ export async function POST(req: Request) {
     const card = JSON.parse(match[0]);
     return NextResponse.json(card);
   } catch {
-    return NextResponse.json(
-      { error: "Could not read AI response", raw: text.slice(0, 500), stop: json.stop_reason ?? null, types: blocks.map((b) => b.type) },
-      { status: 502 },
-    );
+    await scan.refund();
+    return NextResponse.json({ error: "Could not read this card. Try a clearer photo." }, { status: 502 });
   }
 }

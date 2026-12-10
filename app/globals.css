@@ -411,3 +411,14 @@ input[type="email"], input[type="password"] {
 .faq-item summary::after { content: "+"; color: var(--muted); font-size: 20px; line-height: 1; }
 .faq-item[open] summary::after { content: "−"; }
 .faq-item p { padding: 0 22px 18px; }
+
+/* Billing */
+.meter { height: 10px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.meter span { display: block; height: 100%; border-radius: 999px; background: var(--grad); transition: width 0.3s ease; }
+.meter span.hot { background: linear-gradient(90deg, #f59e0b, #f87171); }
+.badge.current { background: rgba(52, 211, 153, 0.9); color: #04130c; }
+.usage { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 14px; }
+.usage .meter { flex: 1; max-width: 220px; height: 8px; }
+.notice.limit { border-color: rgba(251,191,36,0.5); flex-wrap: wrap; }
+.nav-cta { white-space: nowrap; }
+@media (max-width: 420px) { .hide-xs { display: none; } .nav-links .link { padding: 8px 6px; } }

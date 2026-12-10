@@ -39,6 +39,25 @@ export function ready() {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (user_id, id)
         )`;
+      await db`
+        CREATE TABLE IF NOT EXISTS fs_subs (
+          user_id TEXT PRIMARY KEY REFERENCES fs_users(id) ON DELETE CASCADE,
+          customer_id TEXT,
+          subscription_id TEXT,
+          plan TEXT,
+          status TEXT,
+          period_end BIGINT,
+          trial_end BIGINT,
+          cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
+          checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`;
+      await db`
+        CREATE TABLE IF NOT EXISTS fs_usage (
+          user_id TEXT NOT NULL REFERENCES fs_users(id) ON DELETE CASCADE,
+          month TEXT NOT NULL,
+          scans INT NOT NULL DEFAULT 0,
+          PRIMARY KEY (user_id, month)
+        )`;
     })().catch((e) => {
       g.__fsReady = undefined;
       throw e;

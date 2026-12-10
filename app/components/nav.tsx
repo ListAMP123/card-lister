@@ -67,8 +67,8 @@ export default function Nav() {
                 <div className="small good" style={{ marginTop: 4 }}>
                   ● Cards synced to your account
                 </div>
-                <Link href="/pricing" className="acct-item" onClick={() => setMenu(false)}>
-                  Plans
+                <Link href="/account" className="acct-item" onClick={() => setMenu(false)}>
+                  Account &amp; plan
                 </Link>
                 <button
                   className="acct-item"
@@ -84,8 +84,8 @@ export default function Nav() {
             )}
           </div>
         )}
-        <Link href="/lister" className="btn small">
-          Scan cards
+        <Link href="/lister" className="btn small nav-cta">
+          Scan<span className="hide-xs"> cards</span>
         </Link>
       </div>
     </nav>

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { BillingInfo, getBilling } from "@/lib/billing-client";
 import { allCards, CardInfo, checkPrice, deleteCard, onCardsChange, patchCard, putCard, SavedCard, shrinkImage } from "@/lib/store";
 
 const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
@@ -44,6 +45,9 @@ export default function Lister() {
   const [zip, setZip] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [openEdit, setOpenEdit] = useState<Record<string, boolean>>({});
+  const [billing, setBilling] = useState<BillingInfo | null>(null);
+  const [limitHit, setLimitHit] = useState<{ message: string; signedIn: boolean } | null>(null);
+  const refreshBilling = () => getBilling().then(setBilling);
 
   const setL = (id: string, patch: Live) => setLive((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
   const drafts = cards.filter((c) => c.status === "draft");
@@ -59,6 +63,7 @@ export default function Lister() {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    refreshBilling();
     const load = () => {
       const since = Date.now() - lastEdit.current;
       if (since < 1200) {
@@ -115,15 +120,16 @@ export default function Lister() {
       setPending((p) => [...p, { id, front: f, back: b }]);
       return () => readCard(id, f, b);
     });
-    // Read up to 3 cards at a time.
+    // Read up to 3 cards at a time. Guests go one at a time so their free-scan count stays exact.
     const run = async () => {
       for (let job = jobs.shift(); job; job = jobs.shift()) await job();
     };
-    await Promise.all([run(), run(), run()]);
+    const lanes = billing?.enabled && !billing.signedIn ? 1 : 3;
+    await Promise.all(Array.from({ length: lanes }, run));
   }
 
   async function readCard(id: string, front: string, back: string) {
-    let info: CardInfo & { error?: string };
+    let info: CardInfo & { error?: string; limitReached?: boolean; signedIn?: boolean };
     try {
       const res = await fetch("/api/identify", {
         method: "POST",
@@ -134,8 +140,12 @@ export default function Lister() {
     } catch {
       info = { error: "network" };
     }
+    if (info.limitReached) setLimitHit({ message: info.error ?? "You're out of scans.", signedIn: Boolean(info.signedIn) });
+    refreshBilling();
     const failed = Boolean(info.error || !info.cardName);
-    const clean: CardInfo = failed ? { flags: ["Couldn't read this card. Fill in the details below."] } : info;
+    const clean: CardInfo = failed
+      ? { flags: [info.limitReached ? "Couldn't read this card: you're out of scans. Fill in the details below or upgrade." : "Couldn't read this card. Fill in the details below."] }
+      : info;
 
     const card: SavedCard = {
       id,
@@ -235,6 +245,27 @@ export default function Lister() {
           View inventory
         </Link>
       </div>
+
+      {billing?.enabled && billing.limit != null && (
+        <div className="usage">
+          <span className="muted">
+            {billing.signedIn ? `${billing.planName} plan` : "Free try"}: {Math.max(0, billing.limit - billing.used)} of {billing.limit} scans left
+            {billing.signedIn ? " this month" : ""}
+          </span>
+          <div className="meter" aria-hidden>
+            <span style={{ width: `${Math.min(100, (billing.used / billing.limit) * 100)}%` }} className={billing.used / billing.limit >= 0.9 ? "hot" : ""} />
+          </div>
+        </div>
+      )}
+
+      {limitHit && (
+        <div className="panel notice limit">
+          <span>{limitHit.message}</span>
+          <Link href={limitHit.signedIn ? "/pricing" : "/login?next=/lister"} className="btn small">
+            {limitHit.signedIn ? "See plans" : "Create free account"}
+          </Link>
+        </div>
+      )}
 
       {notice && (
         <div className="panel notice">
