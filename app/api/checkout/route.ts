@@ -52,10 +52,10 @@ export async function POST(req: Request) {
     cancel_url: `${origin}/pricing`,
     "line_items[0][quantity]": "1",
     allow_promotion_codes: "true",
-    // 7-day free trial; cancel before it ends and you're never charged.
-    "subscription_data[trial_period_days]": process.env.TRIAL_DAYS ?? "7",
     "subscription_data[metadata][plan]": plan,
   });
+  // Only Pro comes with a free trial (7 days; cancel before it ends and you're never charged).
+  if (plan === "pro") form.set("subscription_data[trial_period_days]", process.env.TRIAL_DAYS ?? "7");
   if (uid) form.set("client_reference_id", uid);
   // Returning customers keep their billing history; their trial was already used.
   if (customer) {

@@ -277,7 +277,7 @@ export async function useScan(): Promise<{ ok: true; refund: () => Promise<void>
     WHERE fs_usage.scans < ${cap}
     RETURNING scans`;
   if (!rows.length) {
-    const next = plan === "free" ? "Start a free trial of Starter for 100 scans a month" : "Upgrade to Pro for unlimited scans";
+    const next = plan === "free" ? "Get Starter for 100 scans a month, or try Pro free for 7 days" : "Upgrade to Pro for unlimited scans";
     return { ok: false, signedIn: true, message: `You've used all ${lim} scans on ${PLANS[plan].name} this month. ${next}.` };
   }
   return {

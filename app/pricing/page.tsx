@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import AuthForm from "@/app/components/auth-form";
 import { BillingInfo, getBilling, openBillingPortal } from "@/lib/billing-client";
 
 const PLANS = [
@@ -28,6 +29,7 @@ export default function Pricing() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [billing, setBilling] = useState<Billing | null>(null);
+  const [signupFor, setSignupFor] = useState<string | null>(null); // plan waiting on sign-up
 
   const autoStarted = useRef(false);
   useEffect(() => {
@@ -45,15 +47,16 @@ export default function Pricing() {
   const subscribed = billing?.signedIn && billing.plan !== "free";
   const subscribeRef = useRef<((plan: string) => void) | null>(null);
 
-  async function subscribe(plan: string) {
-    if (billing?.enabled && !billing.signedIn) {
-      window.location.href = `/login?next=${encodeURIComponent(`/pricing?plan=${plan}`)}`;
+  async function subscribe(plan: string, justSignedIn = false) {
+    // Not signed in yet: sign up right here, then go straight to checkout.
+    if (!justSignedIn && billing?.enabled && !billing.signedIn) {
+      setSignupFor(plan);
       return;
     }
     setBusy(plan);
     setError(null);
     try {
-      if (subscribed) {
+      if (subscribed && !justSignedIn) {
         const err = await openBillingPortal();
         if (err) setError(err);
         setBusy(null);
@@ -70,7 +73,8 @@ export default function Pricing() {
         return;
       }
       if (data.needsLogin) {
-        window.location.href = `/login?next=${encodeURIComponent(`/pricing?plan=${plan}`)}`;
+        setBusy(null);
+        setSignupFor(plan);
         return;
       }
       setError(data.error ?? "Checkout isn't available right now.");
@@ -88,7 +92,7 @@ export default function Pricing() {
         <h2>
           Pick your <span className="grad-text">plan</span>
         </h2>
-        <p>Try any plan free for 7 days. Cancel before the trial ends and you won&apos;t be charged.</p>
+        <p>Pro comes with a 7-day free trial. Cancel before the trial ends and you won&apos;t be charged.</p>
       </div>
       <div className="plans">
         {PLANS.map((p) => {
@@ -118,12 +122,38 @@ export default function Pricing() {
                     ? "Manage billing"
                     : subscribed
                       ? `Switch to ${p.name}`
-                      : "Start 7-day free trial"}
+                      : p.id === "pro"
+                        ? "Start 7-day free trial"
+                        : `Get ${p.name}`}
               </button>
             </div>
           );
         })}
       </div>
+      {signupFor && (
+        <div className="modal-back" onClick={() => setSignupFor(null)}>
+          <div className="modal panel auth-card" role="dialog" aria-modal="true" aria-label="Create your account" onClick={(e) => e.stopPropagation()}>
+            <button className="x close" onClick={() => setSignupFor(null)} aria-label="Close">
+              ×
+            </button>
+            <AuthForm
+              title={signupFor === "pro" ? "Start your free Pro trial" : "Get Starter"}
+              subtitle="First, your FlipSlab account. Then you'll go straight to checkout."
+              submitLabel="Continue to checkout"
+              onDone={async () => {
+                const plan = signupFor;
+                const b = await getBilling();
+                setBilling(b);
+                setSignupFor(null);
+                // Already a member on that account: nothing to buy.
+                if (b && b.plan !== "free") return setError(`You're already on ${b.planName}. Manage it from your account page.`);
+                await subscribe(plan, true);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {error && (
         <p className="bad" style={{ marginTop: 16, textAlign: "center" }}>
           {error}

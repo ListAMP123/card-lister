@@ -217,7 +217,7 @@ export default function Home() {
             ],
             [
               "How does the free trial work?",
-              "Every plan starts with 7 days free. Cancel before the trial ends and you won't be charged.",
+              "Pro comes with 7 days free. Cancel before the trial ends and you won't be charged. Starter is billed from day one, and a free account gets 10 scans a month with no card needed.",
             ],
           ].map(([q, a]) => (
             <details key={q} className="panel faq-item">
@@ -231,7 +231,7 @@ export default function Home() {
       <section className="section" style={{ paddingTop: 0 }}>
         <div className="cta-band">
           <h2>Your binder is worth more listed.</h2>
-          <p>7 days free, then plans from $9 a month. Cancel anytime.</p>
+          <p>Start free with 10 scans a month. Plans from $9, and Pro comes with a 7-day free trial.</p>
           <Link href="/lister" className="btn">
             Start listing free
           </Link>

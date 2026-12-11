@@ -91,7 +91,7 @@ export default function AccountPage() {
         <div className="detail-actions">
           {b.plan === "free" ? (
             <Link href="/pricing" className="btn small">
-              Start a 7-day free trial
+              Try Pro free for 7 days
             </Link>
           ) : (
             <>
